@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 const BACKEND_API_URL =
   process.env.BACKEND_API_URL ||
-  "http://localhost:3001";
+  "https://ai-therapist-agent-backend-i253.onrender.com";
 
 export async function POST(req: NextRequest) {
   try {
