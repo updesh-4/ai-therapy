@@ -269,18 +269,10 @@ export default function Dashboard() {
   const router = useRouter();
   const { user } = useSession();
 
-  // Rename the state variable
-  const [insights, setInsights] = useState<
-    {
-      title: string;
-      description: string;
-      icon: any;
-      priority: "low" | "medium" | "high";
-    }[]
-  >([]);
-
-  // New states for activities and wearables
+  // All state declarations together at the top
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [isLoadingActivities, setIsLoadingActivities] = useState(true);
+  const [activitiesLoaded, setActivitiesLoaded] = useState(false);
   const [showMoodModal, setShowMoodModal] = useState(false);
   const [showCheckInChat, setShowCheckInChat] = useState(false);
   const [activityHistory, setActivityHistory] = useState<DayActivity[]>([]);
@@ -294,6 +286,14 @@ export default function Dashboard() {
     totalActivities: 0,
     lastUpdated: new Date(),
   });
+  const [insights, setInsights] = useState<
+    {
+      title: string;
+      description: string;
+      icon: any;
+      priority: "low" | "medium" | "high";
+    }[]
+  >([]);
 
   // Add this function to transform activities into day activity format
   const transformActivitiesToDayActivity = (
@@ -335,14 +335,20 @@ export default function Dashboard() {
     return days;
   };
 
-  // Modify the loadActivities function to use a default user ID
+  // Modify the loadActivities function to set the loaded flag
   const loadActivities = useCallback(async () => {
     try {
+      setIsLoadingActivities(true);
+      setActivitiesLoaded(false);
       const userActivities = await getUserActivities("default-user");
       setActivities(userActivities);
       setActivityHistory(transformActivitiesToDayActivity(userActivities));
+      setActivitiesLoaded(true);
     } catch (error) {
       console.error("Error loading activities:", error);
+      setActivitiesLoaded(true);
+    } finally {
+      setIsLoadingActivities(false);
     }
   }, []);
 
@@ -352,40 +358,52 @@ export default function Dashboard() {
     return () => clearInterval(timer);
   }, []);
 
-  // Add this effect to update stats when activities change
+  // Update stats when activities are loaded
   useEffect(() => {
-    if (activities.length > 0) {
+    if (activitiesLoaded) {
       setDailyStats(calculateDailyStats(activities));
     }
-  }, [activities]);
+  }, [activities, activitiesLoaded]);
 
-  // Update the effect
+  // Update insights when activities are loaded
   useEffect(() => {
-    if (activities.length > 0) {
+    if (activitiesLoaded && activities.length > 0) {
       setInsights(generateInsights(activities));
     }
-  }, [activities]);
+  }, [activities, activitiesLoaded]);
 
-  // Add function to fetch daily stats
+  // Fixed function to fetch daily stats - now uses existing data
   const fetchDailyStats = useCallback(async () => {
+    if (!activitiesLoaded) {
+      return;
+    }
+
     try {
-      // Fetch therapy sessions using the chat API
-      const sessions = await getAllChatSessions();
+      let therapySessionsCount = 0;
+      try {
+        const sessions = await getAllChatSessions();
+        therapySessionsCount = sessions.length;
+      } catch (error) {
+        console.warn("Could not fetch therapy sessions:", error);
+        therapySessionsCount = activities.filter((a) => a.type === "therapy").length;
+      }
 
-      // Fetch today's activities
-      const activitiesResponse = await fetch("/api/activities/today");
-      if (!activitiesResponse.ok) throw new Error("Failed to fetch activities");
-      const activities = await activitiesResponse.json();
+      const today = startOfDay(new Date());
+      const todaysActivities = activities.filter((activity) =>
+        isWithinInterval(new Date(activity.timestamp), {
+          start: today,
+          end: addDays(today, 1),
+        })
+      );
 
-      // Calculate mood score from activities
-      const moodEntries = activities.filter(
-        (a: Activity) => a.type === "mood" && a.moodScore !== null
+      const moodEntries = todaysActivities.filter(
+        (a) => a.type === "mood" && a.moodScore !== null
       );
       const averageMood =
         moodEntries.length > 0
           ? Math.round(
               moodEntries.reduce(
-                (acc: number, curr: Activity) => acc + (curr.moodScore || 0),
+                (acc, curr) => acc + (curr.moodScore || 0),
                 0
               ) / moodEntries.length
             )
@@ -394,21 +412,22 @@ export default function Dashboard() {
       setDailyStats({
         moodScore: averageMood,
         completionRate: 100,
-        mindfulnessCount: sessions.length, // Total number of therapy sessions
-        totalActivities: activities.length,
+        mindfulnessCount: therapySessionsCount,
+        totalActivities: todaysActivities.length,
         lastUpdated: new Date(),
       });
     } catch (error) {
       console.error("Error fetching daily stats:", error);
+      setDailyStats(calculateDailyStats(activities));
     }
-  }, []);
+  }, [activities, activitiesLoaded]);
 
-  // Fetch stats on mount and every 5 minutes
+  // Fetch stats when activities are loaded
   useEffect(() => {
-    fetchDailyStats();
-    const interval = setInterval(fetchDailyStats, 5 * 60 * 1000);
-    return () => clearInterval(interval);
-  }, [fetchDailyStats]);
+    if (activitiesLoaded) {
+      fetchDailyStats();
+    }
+  }, [activitiesLoaded, fetchDailyStats]);
 
   // Update wellness stats to reflect the changes
   const wellnessStats = [
@@ -465,6 +484,7 @@ export default function Dashboard() {
         note: "",
       });
       setShowMoodModal(false);
+      await loadActivities();
     } catch (error) {
       console.error("Error saving mood:", error);
     } finally {
@@ -488,7 +508,6 @@ export default function Dashboard() {
           duration: 0,
         });
 
-        // Refresh activities after logging
         loadActivities();
       } catch (error) {
         console.error("Error logging game activity:", error);
@@ -646,7 +665,7 @@ export default function Dashboard() {
                     onClick={fetchDailyStats}
                     className="h-8 w-8"
                   >
-                    <Loader2 className={cn("h-4 w-4", "animate-spin")} />
+                    <Loader2 className="h-4 w-4" />
                   </Button>
                 </div>
               </CardHeader>
@@ -664,7 +683,11 @@ export default function Dashboard() {
                         <stat.icon className={cn("w-5 h-5", stat.color)} />
                         <p className="text-sm font-medium">{stat.title}</p>
                       </div>
-                      <p className="text-2xl font-bold mt-2">{stat.value}</p>
+                      <p className="text-2xl font-bold mt-2">
+                        {isLoadingActivities && stat.title === "Total Activities" 
+                          ? "Loading..." 
+                          : stat.value}
+                      </p>
                       <p className="text-sm text-muted-foreground mt-1">
                         {stat.description}
                       </p>
